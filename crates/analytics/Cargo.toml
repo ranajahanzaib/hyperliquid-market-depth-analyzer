@@ -1,0 +1,12 @@
+[package]
+name = "analytics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+serde = { version = "*", features = ["derive"] }
+rust_decimal = { version = "*", features = ["serde"] }
