@@ -1,0 +1,16 @@
+[package]
+name = "ingestion"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+clap = { version = "*", features = ["derive"] }
+reqwest = { version = "*", features = ["json", "stream"] }
+tokio = { version = "*", features = ["macros", "rt-multi-thread"] }
+serde = { version = "*", features = ["derive"] }
+serde_json = "*"
+sha2 = "*"
+hex = "*"
+chrono = "*"
+duckdb = { version = "*", features = ["bundled"] }
