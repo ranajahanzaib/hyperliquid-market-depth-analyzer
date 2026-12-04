@@ -1,0 +1,8 @@
+[workspace]
+resolver = "3"
+members = ["crates/analytics", "crates/api", "crates/ingestion"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+version = "0.1.0"

@@ -1,0 +1,24 @@
+{
+  "name": "depthlens",
+  "private": true,
+  "packageManager": "pnpm@10.6.3",
+  "scripts": {
+    "dev": "concurrently -k -n api,web \"CARGO_HOME=.cargo-home cargo --offline run -p api\" \"pnpm --filter web dev\"",
+    "dev:api": "CARGO_HOME=.cargo-home cargo --offline run -p api",
+    "dev:web": "pnpm --filter web dev",
+    "setup": "pnpm install --frozen-lockfile && CARGO_HOME=.cargo-home cargo fetch --locked",
+    "build": "pnpm --filter web build",
+    "lint": "pnpm --filter web lint",
+    "typecheck": "pnpm --filter web typecheck",
+    "test": "CARGO_HOME=.cargo-home CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 CXXFLAGS=-g0 cargo test --workspace --offline && pnpm --filter web test",
+    "test:e2e": "pnpm --filter web test:e2e",
+    "data:discover": "CARGO_HOME=.cargo-home cargo --offline run -p ingestion -- discover",
+    "data:sample": "CARGO_HOME=.cargo-home cargo --offline run -p ingestion -- sample",
+    "data:ingest": "CARGO_HOME=.cargo-home cargo --offline run -p ingestion -- ingest",
+    "data:aggregate": "CARGO_HOME=.cargo-home cargo --offline run -p ingestion -- aggregate",
+    "benchmark": "CARGO_HOME=.cargo-home cargo --offline run -p ingestion -- benchmark"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0"
+  }
+}
