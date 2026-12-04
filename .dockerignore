@@ -1,0 +1,19 @@
+.git
+.cache
+.cargo-home
+.pnpm-store
+node_modules
+**/node_modules
+**/.next
+target
+data/raw
+data/processed
+data/aggregates
+*.log
+
+# Local credentials and environment files
+.env*
+**/.env*
+*.pem
+*.key
+credentials.json
