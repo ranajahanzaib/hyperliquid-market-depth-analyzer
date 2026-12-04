@@ -1,46 +1,25 @@
-## Contributing
+# Contributing
 
-We welcome contributions of all kinds to improve this project! Here's how you can get involved:
+Contributions to DepthLens are welcome. Use GitHub issues for bug reports and feature proposals, and submit changes as pull requests.
 
-1. **Fork the Repository**: Start by forking the repository to your GitHub account.
+## Development setup
 
-2. **Clone Your Fork**: Clone the forked repository to your local machine:
+Install the Rust and Node.js toolchains, enable pnpm through Corepack, and follow the [root README](README.md) to install dependencies and start the application.
 
-   ```bash
-   git clone <repo_url>
-   cd repo_dir
-   ```
+Before opening a pull request, run:
 
-3. **Create a Branch**: Create a new branch for your feature or bug fix:
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+pnpm --filter web lint
+pnpm typecheck
+pnpm --filter web test
+pnpm --filter web build
+```
 
-   ```bash
-   git checkout -b feature-name
-   ```
+Changes that alter analytical calculations should include deterministic tests and a methodology update. Documentation should distinguish observed source data from estimates and preserve the project's stated data limitations.
 
-4. **Make Changes**: Make your changes to the codebase. Be sure to follow existing code style and conventions.
+## Pull requests
 
-5. **Commit Changes**: Commit your changes with a clear and descriptive message:
-
-   ```bash
-   git commit -m "Add detailed description of the changes"
-   ```
-
-6. **Push Changes**: Push your changes to your fork:
-
-   ```bash
-   git push origin feature-name
-   ```
-
-7. **Submit a Pull Request**: Open a pull request from your branch to the main repository's branch. Include a detailed description of your changes and the problem they solve.
-
-8. **Review and Feedback**: Participate in the review process. Make any requested changes, and your contribution will be merged!
-
-### Guidelines
-
-- Ensure your code follows the existing style and conventions.
-- Include tests for any new functionality or bug fixes.
-- Write clear, concise commit messages and pull request descriptions.
-
-### Issues
-
-Feel free to report bugs or suggest enhancements by creating an issue. Be sure to include detailed information about the problem and, if possible, steps to reproduce it.
+Include a concise summary, the reason for the change, and relevant verification results. Note any changes to configuration, data format, API behavior, or deployment requirements. Do not include downloaded market data, credentials, or local environment files.

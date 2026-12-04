@@ -1,10 +1,15 @@
-Fixes #<issue_number_goes_here>
+## Summary
 
-> It's a good idea to open an issue first for discussion.
+Describe the change and its motivation.
 
-**Description**
-A brief summary of what this PR does and why.
+## Verification
 
-- [ ] Tests pass
-- [ ] README updated if needed
-- [ ] No breaking changes (or described below)
+- [ ] Rust formatting, Clippy, and tests pass
+- [ ] Web lint, type checking, tests, and production build pass
+- [ ] Documentation and API notes are updated where applicable
+
+## Compatibility
+
+Describe any breaking changes or configuration updates, or write “None.”
+
+Closes #<issue-number>
