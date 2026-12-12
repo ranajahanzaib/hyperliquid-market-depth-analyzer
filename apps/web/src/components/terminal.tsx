@@ -1,13 +1,30 @@
 "use client";
 
 import { fmt, money, stamp } from "@/lib/format";
+import {
+  computeBookDiff,
+  computeSimulatedConsumedPrices,
+  enrichLadderLevels,
+  sortLadderLevels,
+  type LadderMode,
+  type LadderSortKey,
+  type OrderBookSnapshot,
+  type SortDirection,
+} from "@/lib/orderbook-utils";
+import {
+  buildReplayStateExport,
+  detectObservationGaps,
+  type ReplayBookmark,
+} from "@/lib/replay-utils";
 import { useQuery } from "@tanstack/react-query";
 import { tableFeatures, useTable, type ColumnDef } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Activity,
+  AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
+  Bookmark,
   BookOpen,
   ChartNoAxesCombined,
   ChevronDown,
@@ -23,12 +40,14 @@ import {
   Moon,
   Pause,
   Play,
+  Repeat,
   RotateCcw,
   Search,
   Settings2,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   Waves,
   X,
 } from "lucide-react";
@@ -956,6 +975,8 @@ export default function Terminal({ section }: { section: string }) {
             />
           ) : active === "replay" ? (
             <Replay
+              marketId={market}
+              venue={picked?.venue ?? ""}
               points={points}
               book={book}
               index={replayIndex}
@@ -1252,7 +1273,7 @@ function ResearchWorkspace({
             kicker={`Snapshot · ${stamp(selectedAt || book?.observed_at)}`}
             action={<span className="pill">UP TO 20 LEVELS</span>}
           >
-            <OrderLadder book={book} />
+            <OrderLadder book={book} showControls />
           </Panel>
           <Panel
             title="Cumulative depth"
@@ -1262,21 +1283,14 @@ function ResearchWorkspace({
           </Panel>
           <Panel
             title="Snapshot comparison"
-            kicker="Select a historical point to inspect"
+            kicker="Compare two historical snapshots · no cancellation inference"
           >
-            <div className="compare-empty">
-              <Layers3 size={22} />
-              <b>
-                {selectedAt
-                  ? "Historical snapshot selected"
-                  : "Choose a time on the heatmap"}
-              </b>
-              <span>
-                {selectedAt
-                  ? stamp(selectedAt)
-                  : "The ladder and metrics use backward as-of observations only."}
-              </span>
-            </div>
+            <SnapshotComparison
+              marketId={market?.id ?? ""}
+              points={points}
+              currentBook={book}
+              selectedAt={selectedAt}
+            />
           </Panel>
         </div>
       )}
@@ -1344,151 +1358,469 @@ function ResearchWorkspace({
     </>
   );
 }
-function OrderLadder({ book }: { book: BookData | null }) {
+function OrderLadder({
+  book,
+  showControls = false,
+}: {
+  book: BookData | null;
+  showControls?: boolean;
+}) {
+  const [mode, setMode] = useState<LadderMode>("standard");
+  const [sortKey, setSortKey] = useState<LadderSortKey>("default");
+  const [sortDir, setSortDir] = useState<SortDirection>("asc");
+  const [selectedPrice, setSelectedPrice] = useState<string | null>(null);
+  const [overlayEnabled, setOverlayEnabled] = useState(false);
+  const [overlaySide, setOverlaySide] = useState<"buy" | "sell">("buy");
+  const [overlaySize, setOverlaySize] = useState(25000);
+
+  const consumedPrices = useMemo(
+    () =>
+      overlayEnabled
+        ? computeSimulatedConsumedPrices(book, overlaySide, overlaySize)
+        : new Set<string>(),
+    [book, overlayEnabled, overlaySide, overlaySize],
+  );
+
   if (!book)
     return (
       <EmptyInline text="Load a historical dataset to inspect a snapshot." />
     );
-  const rows = Math.max(book.bids.length, book.asks.length);
-  const max = Math.max(
-    ...[...book.bids, ...book.asks].map((l) => Number(l.size)),
-    1,
+
+  const enrichedBids = enrichLadderLevels(
+    book.bids,
+    book.metrics.midpoint,
+    "bid",
   );
-  const mid = Number(book.metrics.midpoint);
-  const bids = book.bids.reduce<
-    Array<
-      Level & {
-        qty: number;
-        quote: number;
-        cumQty: number;
-        cumQuote: number;
-        distance: number | null;
-      }
-    >
-  >((acc, level) => {
-    const qty = Number(level.size),
-      price = Number(level.price),
-      previous = acc.at(-1);
-    acc.push({
-      ...level,
-      qty,
-      quote: qty * price,
-      cumQty: (previous?.cumQty ?? 0) + qty,
-      cumQuote: (previous?.cumQuote ?? 0) + qty * price,
-      distance: mid ? ((mid - price) / mid) * 10000 : null,
-    });
-    return acc;
-  }, []);
-  const asks = book.asks.reduce<
-    Array<
-      Level & {
-        qty: number;
-        quote: number;
-        cumQty: number;
-        cumQuote: number;
-        distance: number | null;
-      }
-    >
-  >((acc, level) => {
-    const qty = Number(level.size),
-      price = Number(level.price),
-      previous = acc.at(-1);
-    acc.push({
-      ...level,
-      qty,
-      quote: qty * price,
-      cumQty: (previous?.cumQty ?? 0) + qty,
-      cumQuote: (previous?.cumQuote ?? 0) + qty * price,
-      distance: mid ? ((price - mid) / mid) * 10000 : null,
-    });
-    return acc;
-  }, []);
+  const enrichedAsks = enrichLadderLevels(
+    book.asks,
+    book.metrics.midpoint,
+    "ask",
+  );
+  const bids = sortLadderLevels(enrichedBids, sortKey, sortDir);
+  const asks = sortLadderLevels(enrichedAsks, sortKey, sortDir);
+  const rows = Math.max(bids.length, asks.length);
+  const max = Math.max(...[...bids, ...asks].map((l) => l.qty), 1);
+
   return (
-    <div className="ladder-scroll">
-      <div className="ladder">
-        <div className="ladder-header">
-          <span>BID QTY · CUM</span>
-          <span>BID PRICE</span>
-          <span>ASK PRICE</span>
-          <span>ASK QTY · CUM</span>
-        </div>
-        <div className="ladder-spread">
-          <span>
-            Best bid{" "}
-            <b className="bid-text mono">
-              {book.bids[0] ? fmt(book.bids[0].price, 6) : "—"}
-            </b>
-          </span>
-          <span>
-            Spread <b className="mono">{fmt(book.metrics.spread_bps, 3)} bps</b>
-          </span>
-          <span>
-            Best ask{" "}
-            <b className="ask-text mono">
-              {book.asks[0] ? fmt(book.asks[0].price, 6) : "—"}
-            </b>
-          </span>
-        </div>
-        <div className="ladder-rows">
-          {Array.from({ length: rows }, (_, i) => {
-            const bid = bids[i],
-              ask = asks[i];
-            return (
-              <div className="ladder-row" key={i}>
-                <div className="ladder-side ladder-bid">
-                  {bid && (
-                    <i
-                      style={{
-                        width: `${Math.max(2, (bid.qty / max) * 100)}%`,
-                      }}
-                    />
-                  )}
-                  <span className="mono">
-                    {bid ? `${fmt(bid.qty, 5)} · ${fmt(bid.cumQty, 4)}` : ""}
-                    <small>
-                      {bid
-                        ? `${money(bid.quote)} · ${money(bid.cumQuote)} · ${fmt(bid.distance, 2)} bps`
-                        : ""}
-                    </small>
-                  </span>
-                </div>
-                <span
-                  className={`ladder-price mono ${i === 0 ? "best-price" : ""}`}
+    <div className={`ladder-wrap ladder-mode-${mode}`}>
+      {showControls && (
+        <div className="ladder-toolbar">
+          <div
+            className="ladder-mode-group"
+            role="group"
+            aria-label="Display density"
+          >
+            {(["compact", "standard", "expanded"] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                className={mode === m ? "active" : ""}
+                onClick={() => setMode(m)}
+              >
+                {m[0].toUpperCase() + m.slice(1)}
+              </button>
+            ))}
+          </div>
+          <div className="ladder-sort-group">
+            <select
+              aria-label="Sort ladder column"
+              value={sortKey}
+              onChange={(e) => setSortKey(e.target.value as LadderSortKey)}
+            >
+              <option value="default">Order: Book</option>
+              <option value="price">Sort: Price</option>
+              <option value="qty">Sort: Quantity</option>
+              <option value="orders">Sort: Orders</option>
+              <option value="quote">Sort: Notional</option>
+              <option value="cumQty">Sort: Cum Qty</option>
+              <option value="cumQuote">Sort: Cum Notional</option>
+              <option value="distance">Sort: Midpoint bps</option>
+            </select>
+            {sortKey !== "default" && (
+              <button
+                type="button"
+                onClick={() =>
+                  setSortDir((d) => (d === "asc" ? "desc" : "asc"))
+                }
+                aria-label="Toggle sort direction"
+              >
+                {sortDir === "asc" ? "↑" : "↓"}
+              </button>
+            )}
+          </div>
+          <div className="ladder-overlay-group">
+            <button
+              type="button"
+              className={overlayEnabled ? "active" : ""}
+              onClick={() => setOverlayEnabled((v) => !v)}
+            >
+              Sim overlay
+            </button>
+            {overlayEnabled && (
+              <>
+                <select
+                  aria-label="Simulated order side"
+                  value={overlaySide}
+                  onChange={(e) =>
+                    setOverlaySide(e.target.value as "buy" | "sell")
+                  }
                 >
-                  {bid ? fmt(bid.price, 6) : ""}
-                </span>
-                <span
-                  className={`ladder-price mono ${i === 0 ? "best-price" : ""}`}
-                >
-                  {ask ? fmt(ask.price, 6) : ""}
-                </span>
-                <div className="ladder-side ladder-ask">
-                  {ask && (
-                    <i
-                      style={{
-                        width: `${Math.max(2, (ask.qty / max) * 100)}%`,
-                      }}
-                    />
-                  )}
-                  <span className="mono">
-                    {ask ? `${fmt(ask.qty, 5)} · ${fmt(ask.cumQty, 4)}` : ""}
-                    <small>
-                      {ask
-                        ? `${money(ask.quote)} · ${money(ask.cumQuote)} · ${fmt(ask.distance, 2)} bps`
-                        : ""}
-                    </small>
-                  </span>
-                </div>
-              </div>
-            );
-          })}
+                  <option value="buy">Buy</option>
+                  <option value="sell">Sell</option>
+                </select>
+                <input
+                  type="number"
+                  min={100}
+                  step={1000}
+                  aria-label="Simulated quote size"
+                  value={overlaySize}
+                  onChange={(e) =>
+                    setOverlaySize(Math.max(100, Number(e.target.value) || 100))
+                  }
+                />
+              </>
+            )}
+          </div>
         </div>
-        <div className="ladder-caption">
-          Aggregated price levels · quantity and quote-notional cumulative depth
-          · distance from midpoint · {book.metrics.bid_levels_observed} bid /{" "}
-          {book.metrics.ask_levels_observed} ask levels observed
+      )}
+      <div className="ladder-scroll">
+        <div className="ladder">
+          <div className="ladder-header">
+            <span>BID QTY · CUM</span>
+            <span>BID PRICE</span>
+            <span>ASK PRICE</span>
+            <span>ASK QTY · CUM</span>
+          </div>
+          <div className="ladder-spread">
+            <span>
+              Best bid{" "}
+              <b className="bid-text mono">
+                {book.bids[0] ? fmt(book.bids[0].price, 6) : "—"}
+              </b>
+            </span>
+            <span>
+              Mid <b className="mono">{fmt(book.metrics.midpoint, 6)}</b> ·
+              Spread <b className="mono">{fmt(book.metrics.spread_bps, 3)} bps</b>
+            </span>
+            <span>
+              Best ask{" "}
+              <b className="ask-text mono">
+                {book.asks[0] ? fmt(book.asks[0].price, 6) : "—"}
+              </b>
+            </span>
+          </div>
+          <div className="ladder-rows">
+            {Array.from({ length: rows }, (_, i) => {
+              const bid = bids[i],
+                ask = asks[i];
+              const bidSelected = bid && selectedPrice === bid.price;
+              const askSelected = ask && selectedPrice === ask.price;
+              const bidConsumed =
+                bid && overlaySide === "sell" && consumedPrices.has(bid.price);
+              const askConsumed =
+                ask && overlaySide === "buy" && consumedPrices.has(ask.price);
+              return (
+                <div
+                  className={`ladder-row ${bidSelected || askSelected ? "is-selected" : ""}`}
+                  key={i}
+                >
+                  <div
+                    className={`ladder-side ladder-bid ${bid?.isLargest ? "is-largest" : ""} ${bidConsumed ? "is-consumed" : ""}`}
+                    onClick={() => bid && setSelectedPrice(bid.price)}
+                  >
+                    {bid && (
+                      <i
+                        style={{
+                          width: `${Math.max(2, (bid.qty / max) * 100)}%`,
+                        }}
+                      />
+                    )}
+                    <span className="mono">
+                      {bid ? `${fmt(bid.qty, 5)} · ${fmt(bid.cumQty, 4)}` : ""}
+                      {mode !== "compact" && (
+                        <small>
+                          {bid
+                            ? mode === "expanded"
+                              ? `${bid.orders} ord · ${money(bid.quote)} · ${money(bid.cumQuote)} · ${fmt(bid.distance, 2)} bps`
+                              : `${money(bid.quote)} · ${money(bid.cumQuote)} · ${fmt(bid.distance, 2)} bps`
+                            : ""}
+                        </small>
+                      )}
+                    </span>
+                  </div>
+                  <span
+                    className={`ladder-price mono ${bid?.isBest ? "best-price" : ""} ${bidConsumed ? "is-consumed" : ""}`}
+                    onClick={() => bid && setSelectedPrice(bid.price)}
+                  >
+                    {bid ? fmt(bid.price, 6) : ""}
+                  </span>
+                  <span
+                    className={`ladder-price mono ${ask?.isBest ? "best-price" : ""} ${askConsumed ? "is-consumed" : ""}`}
+                    onClick={() => ask && setSelectedPrice(ask.price)}
+                  >
+                    {ask ? fmt(ask.price, 6) : ""}
+                  </span>
+                  <div
+                    className={`ladder-side ladder-ask ${ask?.isLargest ? "is-largest" : ""} ${askConsumed ? "is-consumed" : ""}`}
+                    onClick={() => ask && setSelectedPrice(ask.price)}
+                  >
+                    {ask && (
+                      <i
+                        style={{
+                          width: `${Math.max(2, (ask.qty / max) * 100)}%`,
+                        }}
+                      />
+                    )}
+                    <span className="mono">
+                      {ask ? `${fmt(ask.qty, 5)} · ${fmt(ask.cumQty, 4)}` : ""}
+                      {mode !== "compact" && (
+                        <small>
+                          {ask
+                            ? mode === "expanded"
+                              ? `${ask.orders} ord · ${money(ask.quote)} · ${money(ask.cumQuote)} · ${fmt(ask.distance, 2)} bps`
+                              : `${money(ask.quote)} · ${money(ask.cumQuote)} · ${fmt(ask.distance, 2)} bps`
+                            : ""}
+                        </small>
+                      )}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div className="ladder-caption">
+            Aggregated price levels · {book.metrics.bid_levels_observed} bid /{" "}
+            {book.metrics.ask_levels_observed} ask levels observed
+            {selectedPrice ? ` · Selected level: ${fmt(selectedPrice, 6)}` : ""}
+            {overlayEnabled
+              ? ` · Highlighting ${overlaySide.toUpperCase()} ${money(overlaySize)} walk`
+              : ""}
+          </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+function SnapshotComparison({
+  marketId,
+  points,
+  currentBook,
+  selectedAt,
+}: {
+  marketId: string;
+  points: Point[];
+  currentBook: BookData | null;
+  selectedAt: string;
+}) {
+  const [baselineAt, setBaselineAt] = useState("");
+  const [targetAt, setTargetAt] = useState("");
+  const [refOrderSize, setRefOrderSize] = useState(10000);
+  const [baseBook, setBaseBook] = useState<OrderBookSnapshot | null>(null);
+  const [targetBook, setTargetBook] = useState<OrderBookSnapshot | null>(null);
+  const [baseSlip, setBaseSlip] = useState<number | null>(null);
+  const [targetSlip, setTargetSlip] = useState<number | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (!points.length) return;
+    const target = selectedAt || points[points.length - 1]?.time || "";
+    const targetIdx = points.findIndex((p) => p.time === target);
+    const baseIdx =
+      targetIdx > 0 ? targetIdx - 1 : Math.max(0, points.length - 2);
+    setTargetAt((prev) => prev || target);
+    setBaselineAt((prev) => prev || points[baseIdx]?.time || "");
+  }, [points, selectedAt]);
+
+  useEffect(() => {
+    if (!marketId || !baselineAt || !targetAt) return;
+    let cancelled = false;
+    setLoading(true);
+    Promise.all([
+      getJson<BookData>(
+        `${API}/markets/${encodeURIComponent(marketId)}/orderbook?at=${encodeURIComponent(baselineAt)}`,
+      ),
+      targetAt === currentBook?.observed_at && currentBook
+        ? Promise.resolve(currentBook)
+        : getJson<BookData>(
+            `${API}/markets/${encodeURIComponent(marketId)}/orderbook?at=${encodeURIComponent(targetAt)}`,
+          ),
+      fetch(`${API}/simulation/market-order`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          market: marketId,
+          at: baselineAt,
+          side: "buy",
+          size: String(refOrderSize),
+          denomination: "quote",
+          fee_bps: "0",
+        }),
+      }).then((r) => (r.ok ? r.json() : null)),
+      fetch(`${API}/simulation/market-order`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          market: marketId,
+          at: targetAt,
+          side: "buy",
+          size: String(refOrderSize),
+          denomination: "quote",
+          fee_bps: "0",
+        }),
+      }).then((r) => (r.ok ? r.json() : null)),
+    ])
+      .then(([b, t, sb, st]) => {
+        if (cancelled) return;
+        setBaseBook(b);
+        setTargetBook(t);
+        setBaseSlip(
+          sb?.slippage_vs_midpoint_bps
+            ? Number(sb.slippage_vs_midpoint_bps)
+            : null,
+        );
+        setTargetSlip(
+          st?.slippage_vs_midpoint_bps
+            ? Number(st.slippage_vs_midpoint_bps)
+            : null,
+        );
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setBaseBook(null);
+          setTargetBook(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [marketId, baselineAt, targetAt, refOrderSize, currentBook]);
+
+  if (!points.length) {
+    return (
+      <div className="compare-empty">
+        <Layers3 size={22} />
+        <b>No historical observations loaded</b>
+        <span>Select a market and date range to compare two snapshots.</span>
+      </div>
+    );
+  }
+
+  const diff =
+    baseBook && targetBook
+      ? computeBookDiff(baseBook, targetBook, baseSlip, targetSlip)
+      : null;
+
+  return (
+    <div className="snapshot-diff">
+      <div className="diff-controls">
+        <label>
+          <span>Baseline (A)</span>
+          <select
+            aria-label="Baseline snapshot"
+            value={baselineAt}
+            onChange={(e) => setBaselineAt(e.target.value)}
+          >
+            {points.map((p) => (
+              <option key={`a-${p.time}`} value={p.time}>
+                {stamp(p.time)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span>Target (B)</span>
+          <select
+            aria-label="Target snapshot"
+            value={targetAt}
+            onChange={(e) => setTargetAt(e.target.value)}
+          >
+            {points.map((p) => (
+              <option key={`b-${p.time}`} value={p.time}>
+                {stamp(p.time)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span>Ref order ($)</span>
+          <input
+            type="number"
+            min={100}
+            step={1000}
+            value={refOrderSize}
+            onChange={(e) =>
+              setRefOrderSize(Math.max(100, Number(e.target.value) || 10000))
+            }
+          />
+        </label>
+      </div>
+      {loading && <div className="diff-loading">Comparing snapshots…</div>}
+      {diff && (
+        <>
+          <div className="diff-grid">
+            <div>
+              <small>BEST BID Δ</small>
+              <b className="mono">{fmt(diff.bestBidDelta, 4)}</b>
+            </div>
+            <div>
+              <small>BEST ASK Δ</small>
+              <b className="mono">{fmt(diff.bestAskDelta, 4)}</b>
+            </div>
+            <div>
+              <small>SPREAD ({diff.spreadDirection.toUpperCase()})</small>
+              <b className="mono">{fmt(diff.spreadBpsDelta, 3)} bps</b>
+            </div>
+            <div>
+              <small>IMBALANCE Δ</small>
+              <b className="mono">{fmt(diff.imbalanceDelta, 4)}</b>
+            </div>
+            <div>
+              <small>BID DEPTH Δ</small>
+              <b className="mono">{money(diff.bidNotionalDelta)}</b>
+            </div>
+            <div>
+              <small>ASK DEPTH Δ</small>
+              <b className="mono">{money(diff.askNotionalDelta)}</b>
+            </div>
+            <div>
+              <small>SLIPPAGE Δ ({money(refOrderSize)})</small>
+              <b className="mono">
+                {diff.slippageDeltaBps != null
+                  ? `${fmt(diff.slippageDeltaBps, 3)} bps`
+                  : "—"}
+              </b>
+            </div>
+            <div>
+              <small>LEVEL TURNOVER</small>
+              <b className="mono">
+                +{diff.newBids.length + diff.newAsks.length} / −
+                {diff.disappearedBids.length + diff.disappearedAsks.length}
+              </b>
+            </div>
+          </div>
+          <div className="diff-levels">
+            <div>
+              <span>
+                New levels (B only): {diff.newBids.length} bids,{" "}
+                {diff.newAsks.length} asks
+              </span>
+              <span>
+                No longer in top 20: {diff.disappearedBids.length} bids,{" "}
+                {diff.disappearedAsks.length} asks
+              </span>
+            </div>
+            <p className="mini-footnote">
+              Disappeared levels reflect the observed top-20 boundary only; do
+              not infer whether liquidity was canceled, executed, or moved
+              deeper.
+            </p>
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -2039,6 +2371,8 @@ function Simulator({
   );
 }
 function Replay({
+  marketId,
+  venue,
   points,
   book,
   index,
@@ -2051,6 +2385,8 @@ function Replay({
   speed,
   setSpeed,
 }: {
+  marketId: string;
+  venue: string;
   points: Point[];
   book: BookData | null;
   index: number;
@@ -2063,7 +2399,56 @@ function Replay({
   speed: number;
   setSpeed: (n: number) => void;
 }) {
+  const [bookmarks, setBookmarks] = useState<ReplayBookmark[]>([]);
+  const [loopRange, setLoopRange] = useState(false);
+
+  const gaps = useMemo(() => detectObservationGaps(points), [points]);
   const p = points[index];
+  const currentGap = gaps.find((g) => g.afterIndex === index);
+
+  useEffect(() => {
+    if (!loopRange || !playing || points.length === 0) return;
+    if (index >= points.length - 1) {
+      setIndex(0);
+      if (points[0]) onSelect(points[0]);
+    }
+  }, [loopRange, playing, index, points, setIndex, onSelect]);
+
+  const addBookmark = () => {
+    const time = selectedAt || p?.time || book?.observed_at;
+    if (!time || bookmarks.some((b) => b.time === time)) return;
+    setBookmarks((prev) => [
+      ...prev,
+      {
+        time,
+        label: `Snapshot #${index + 1}`,
+        midpoint: p?.midpoint ?? book?.metrics.midpoint ?? null,
+        spread_bps: p?.spread_bps ?? book?.metrics.spread_bps ?? null,
+      },
+    ]);
+  };
+
+  const exportState = () => {
+    const payload = buildReplayStateExport({
+      market: marketId,
+      venue,
+      selectedAt,
+      point: p ?? null,
+      book,
+      bookmarks,
+      gaps,
+    });
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `depthlens-replay-${marketId || "market"}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <>
       <div className="replay-banner">
@@ -2089,11 +2474,49 @@ function Replay({
             {fmt(p?.imbalance ?? book?.metrics.imbalance, 3)}
           </b>
         </div>
+        <div className="replay-stat">
+          <small>GAPS DETECTED</small>
+          <b className="mono">
+            {gaps.length}
+            {currentGap ? ` (${currentGap.missingIntervals}m gap next)` : ""}
+          </b>
+        </div>
       </div>
+      {currentGap && (
+        <div className="replay-gap-alert" role="status">
+          <AlertTriangle size={14} />
+          <span>
+            Missing observation gap after this snapshot:{" "}
+            {currentGap.missingIntervals} minute(s) unobserved between{" "}
+            {stamp(currentGap.fromTime)} and {stamp(currentGap.toTime)}. No
+            artificial ticks are interpolated.
+          </span>
+        </div>
+      )}
       <Panel
         title="Historical replay"
         kicker="Playback changes the display rate of recorded observations"
-        action={<span className="pill">NO INTERPOLATION</span>}
+        action={
+          <div className="replay-header-actions">
+            <button
+              type="button"
+              className="text-action"
+              onClick={addBookmark}
+              title="Bookmark current timestamp"
+            >
+              <Bookmark size={13} /> Bookmark
+            </button>
+            <button
+              type="button"
+              className="text-action"
+              onClick={exportState}
+              title="Export synchronized replay state"
+            >
+              <Download size={13} /> Export JSON
+            </button>
+            <span className="pill">NO INTERPOLATION</span>
+          </div>
+        }
       >
         <Heatmap points={points} onSelect={onSelect} />
         <div className="replay-controls">
@@ -2121,21 +2544,58 @@ function Replay({
           >
             <ArrowUpRight size={16} />
           </button>
-          <input
-            type="range"
-            min="0"
-            max={Math.max(0, points.length - 1)}
+          <div className="replay-scrubber-wrap">
+            <input
+              type="range"
+              min="0"
+              max={Math.max(0, points.length - 1)}
+              value={index}
+              onChange={(e) => {
+                const i = Number(e.target.value);
+                setIndex(i);
+                if (points[i]) onSelect(points[i]);
+              }}
+              className="range replay-range"
+            />
+            {points.length > 1 &&
+              gaps.map((g) => (
+                <span
+                  key={g.afterIndex}
+                  className="replay-gap-marker"
+                  style={{
+                    left: `${((g.afterIndex + 0.5) / (points.length - 1)) * 100}%`,
+                  }}
+                  title={`Missing ${g.missingIntervals}m between ${stamp(g.fromTime)} and ${stamp(g.toTime)}`}
+                />
+              ))}
+          </div>
+          <span className="mono replay-count">
+            {points.length ? index + 1 : 0} / {points.length}
+          </span>
+          <select
+            aria-label="Jump to timestamp"
             value={index}
             onChange={(e) => {
               const i = Number(e.target.value);
               setIndex(i);
               if (points[i]) onSelect(points[i]);
             }}
-            className="range replay-range"
-          />
-          <span className="mono replay-count">
-            {points.length ? index + 1 : 0} / {points.length}
-          </span>
+          >
+            {points.map((pt, i) => (
+              <option key={pt.time} value={i}>
+                {stamp(pt.time)}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className={`mini-icon ${loopRange ? "active" : ""}`}
+            onClick={() => setLoopRange((v) => !v)}
+            aria-label="Loop selected range"
+            title="Loop selected range"
+          >
+            <Repeat size={14} />
+          </button>
           <select
             aria-label="Playback rate"
             value={speed}
@@ -2147,6 +2607,44 @@ function Replay({
             <option value={10}>10×</option>
           </select>
         </div>
+        {bookmarks.length > 0 && (
+          <div className="replay-bookmarks">
+            <span className="bookmarks-title">
+              BOOKMARKS ({bookmarks.length})
+            </span>
+            <div className="bookmarks-list">
+              {bookmarks.map((bm) => (
+                <div key={bm.time} className="bookmark-chip">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const idx = points.findIndex((pt) => pt.time === bm.time);
+                      if (idx >= 0) {
+                        setIndex(idx);
+                        onSelect(points[idx]);
+                      }
+                    }}
+                  >
+                    <Bookmark size={11} />
+                    <span className="mono">{stamp(bm.time)}</span>
+                    <small className="mono">{money(bm.midpoint)}</small>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Remove bookmark ${bm.time}`}
+                    onClick={() =>
+                      setBookmarks((prev) =>
+                        prev.filter((item) => item.time !== bm.time),
+                      )
+                    }
+                  >
+                    <Trash2 size={11} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </Panel>
       <div className="lower-grid replay-lower">
         <Panel
@@ -2157,7 +2655,7 @@ function Replay({
               : "Select a timestamp above"
           }
         >
-          <OrderLadder book={book} />
+          <OrderLadder book={book} showControls />
         </Panel>
         <Panel title="Cumulative depth" kicker="Observed sampled levels">
           <DepthChart book={book} />
